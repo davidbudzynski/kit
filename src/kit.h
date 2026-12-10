@@ -58,6 +58,21 @@
 static inline R_xlen_t kit_data_frame_nrows(SEXP x) {
   return XLENGTH(getAttrib(x, R_RowNamesSymbol));
 }
+/* Data-frame columns must be plain vectors of the row count; copying a
+   shorter (or matrix) column by the first column's length reads/writes
+   out of bounds on malformed frames built with structure(). */
+static inline void kit_validate_df_columns(SEXP x) {
+  const SEXP *const px = SEXPPTR_RO(x);
+  const R_xlen_t len_x = XLENGTH(x);
+  if (len_x == 0) return;
+  const R_xlen_t nrows = XLENGTH(px[0]);
+  for (R_xlen_t i = 0; i < len_x; ++i) {
+    if (isArray(px[i]) || XLENGTH(px[i]) != nrows) {
+      error("All columns of 'x' must be plain vectors of length %zu (column %zu has length %zu).",
+            (size_t) nrows, (size_t) i + 1, (size_t) XLENGTH(px[i]));
+    }
+  }
+}
 #define ISNA_COMPLEX(x) (ISNA(x.r) || ISNA(x.i))
 #define ISNAN_COMPLEX(x) (ISNAN(x.r) || ISNAN(x.i))
 #define EQUAL_CPLX(x, y) (((x.r) == (y.r)) && ((x.i) == (y.i)))
@@ -446,6 +461,50 @@ extern SEXP clearMappingObjectR(SEXP ext, SEXP verboseArg);
 
 bool isMixEnc(SEXP x);
 SEXP enc2UTF8(SEXP x);
+/* CE_NATIVE and CE_UTF8 end up pooled together by enc2UTF8 (ASCII strings
+   stay native), so they must count as one group when detecting encodings
+   that a conversion cannot fix. */
+static inline int kit_ce_group(cetype_t ce) {
+  return (ce == CE_NATIVE || ce == CE_UTF8) ? (int) CE_UTF8 : (int) ce;
+}
+/* Exact-CE mixing over a (usually distinct-values) character vector. */
+static inline bool kit_strict_mixed_enc(SEXP x) {
+  if (XLENGTH(x) <= 1) return false;
+  const SEXP *const px = STRING_PTR_RO(x);
+  const cetype_t ce0 = getCharCE(px[0]);
+  for (R_xlen_t i = 1; i < XLENGTH(x); ++i) {
+    if (getCharCE(px[i]) != ce0) return true;
+  }
+  return false;
+}
+/* Direct-mapped SEXP-pointer -> CE cache: getCharCE is a real function call,
+   and character loops mostly revisit a modest set of distinct CHARSXPs. */
+typedef struct { SEXP ptr; cetype_t ce; } kit_ce_cache_entry;
+static inline cetype_t kit_cached_ce(kit_ce_cache_entry *cache, const size_t mask, SEXP e) {
+  const size_t id = (size_t) (((uintptr_t) e >> 4) * 0x9E3779B1U) & mask;
+  if (cache[id].ptr == e) return cache[id].ce;
+  const cetype_t ce = getCharCE(e);
+  cache[id].ptr = e;
+  cache[id].ce = ce;
+  return ce;
+}
+static inline bool kit_same_string_ptrs(SEXP a, SEXP b) {
+  if (XLENGTH(a) != XLENGTH(b)) return false;
+  const SEXP *const pa = STRING_PTR_RO(a);
+  const SEXP *const pb = STRING_PTR_RO(b);
+  for (R_xlen_t i = 0; i < XLENGTH(a); ++i) {
+    if (pa[i] != pb[i]) return false;
+  }
+  return true;
+}
+/* enc2UTF8 with the original attributes kept, for callers that also copy
+   attributes from x. The result is unprotected: PROTECT it immediately. */
+static inline SEXP kit_enc2utf8_copy(SEXP x) {
+  SEXP ans = PROTECT(enc2UTF8(x));
+  copyMostAttrib(x, ans);
+  UNPROTECT(1);
+  return ans;
+}
 void kit_switch_hash(SEXP ans, SEXP x, SEXP values, SEXP outputs, SEXP na,
                      SEXPTYPE type_x, SEXPTYPE type_o, R_xlen_t len_x,
                      R_xlen_t len_values, R_xlen_t len_na, int nth, bool nonna,

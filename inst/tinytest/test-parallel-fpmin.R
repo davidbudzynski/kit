@@ -11,14 +11,16 @@ set.seed(123)
 x <- c(1, NA, NaN, 2)
 y <- c(2, 1, 1, NA)
 
-expect_identical(fpmin(x, y, na.rm = FALSE), c(1, NA, NA, NA), info="fpmin-gap-001")
+expect_identical(fpmin(x, y, na.rm = FALSE), c(1, NA, NaN, NA), info="fpmin-gap-001")
 expect_identical(fpmin(x, y, na.rm = TRUE), c(1, 1, 1, 2), info="fpmin-gap-002")
-expect_identical(fpmax(x, y, na.rm = FALSE), c(2, NA, NA, NA), info="fpmax-gap-001")
+expect_identical(fpmax(x, y, na.rm = FALSE), c(2, NA, NaN, NA), info="fpmax-gap-001")
 expect_identical(fpmax(x, y, na.rm = TRUE), c(2, 1, 1, 2), info="fpmax-gap-002")
-expect_identical(prange(x, y, na.rm = FALSE), c(1, NA, NA, NA), info="prange-gap-001")
+expect_identical(prange(x, y, na.rm = FALSE), c(1, NA, NaN, NA), info="prange-gap-001")
 expect_identical(prange(x, y, na.rm = TRUE), c(1, 0, 0, 0), info="prange-gap-002")
 
-# NaN and NA_real_ are handled identically
+# With na.rm = TRUE and a surviving value, NA and NaN inputs agree.
+# Without na.rm, fpmin/fpmax keep the missing kind like base pmin/pmax:
+# NaN (not NA) wins when present, otherwise NA_real_.
 expect_identical(
   fpmin(c(NaN, 1), c(1, NaN), na.rm = TRUE),
   fpmin(c(NA_real_, 1), c(1, NA_real_), na.rm = TRUE),
@@ -26,8 +28,13 @@ expect_identical(
 )
 expect_identical(
   fpmax(c(NaN, 1), c(1, NaN), na.rm = FALSE),
-  fpmax(c(NA_real_, 1), c(1, NA_real_), na.rm = FALSE),
+  c(NaN, NaN),
   info="fpmax-gap-003"
+)
+expect_identical(
+  fpmax(c(NA_real_, 1), c(1, NA_real_), na.rm = FALSE),
+  c(NA_real_, NA_real_),
+  info="fpmax-gap-003b"
 )
 expect_identical(
   prange(c(NaN, 1), c(1, NaN), na.rm = TRUE),

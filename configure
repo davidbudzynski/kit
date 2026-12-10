@@ -28,6 +28,9 @@ else
       elif clang --version | grep -i "clang" > /dev/null; then
         echo "*** On Darwin and CLANG OpenMP supported!"
         sed -e "s|@openmp_cflags@|-Xpreprocessor -fopenmp|g; s|@openmp_libslags@|-lomp|g; s|@realtime_libslags@||g;" src/Makevars.in > src/Makevars
+      else
+        echo "*** On Darwin and compiler not recognized: building without OpenMP!"
+        sed -e "s|@openmp_cflags@||g; s|@openmp_libslags@||g; s|@realtime_libslags@||g;" src/Makevars.in > src/Makevars
       fi
   else
     echo "*** On Linux and OpenMP supported!"

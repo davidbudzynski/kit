@@ -1,5 +1,16 @@
 # Function calls
-charToFact  = function(x, decreasing=FALSE, addNA=TRUE, nThread=getOption("kit.nThread")) .Call(CcharToFactR, x, decreasing, nThread, NA, NULL, addNA)
+# One rule for every threaded function: a single finite number is clamped to
+# [1, processors] in C; NULL, NA, non-numeric or length != 1 means 1 thread.
+kit_nThread = function(nThread) {
+  if (is.null(nThread) || length(nThread) != 1L || !is.numeric(nThread))
+    return(1L)
+  v = nThread[1L]
+  if (!is.finite(v)) return(1L)
+  if (v > .Machine$integer.max) v = .Machine$integer.max
+  if (v < 1) return(1L)
+  as.integer(v)
+}
+charToFact  = function(x, decreasing=FALSE, addNA=TRUE, nThread=getOption("kit.nThread")) .Call(CcharToFactR, x, decreasing, kit_nThread(nThread), NA, NULL, addNA)
 clearData   = function(x, verbose=FALSE) .Call(CclearMappingObjectR, x, checkVerbose(verbose))
 count       = function(x, value) .Call(CcountR, x, value)
 countNA     = function(x) .Call(CcountNAR, x)
@@ -7,9 +18,9 @@ countOccur  = function(x) .Call(CcountOccurR, x)
 fduplicated = function(x, fromLast = FALSE) .Call(CdupR, x, FALSE, fromLast)
 fpos        = function(needle, haystack, all=TRUE, overlap=TRUE) .Call(CfposR, needle, haystack, all, overlap)
 funique     = function(x, fromLast = FALSE) .Call(CdupR, x, TRUE, fromLast)
-iif         = function(test, yes, no, na=NULL, tprom=FALSE, nThread=getOption("kit.nThread")) .Call(CiifR, test, yes, no, na, tprom, nThread)
+iif         = function(test, yes, no, na=NULL, tprom=FALSE, nThread=getOption("kit.nThread")) .Call(CiifR, test, yes, no, na, tprom, kit_nThread(nThread))
 nif         = function(..., default=NULL) .Call(CnifR, default, parent.frame(), as.list(substitute(...())))
-nswitch     = function(x, ..., default=NULL, nThread=getOption("kit.nThread"), checkEnc = TRUE) .Call(CnswitchR, x, default, nThread, checkEnc, list(...))
+nswitch     = function(x, ..., default=NULL, nThread=getOption("kit.nThread"), checkEnc = TRUE) .Call(CnswitchR, x, default, kit_nThread(nThread), checkEnc, list(...))
 pall        = function(..., na.rm=FALSE) .Call(CpallR, na.rm, if (...length() == 1L && is.list(..1)) ..1 else list(...))
 pallNA      = function(...) { x = if (...length() == 1L && is.list(..1)) unclass(..1) else list(...); .Call(CpcountNAR, x) == length(x) }
 pallv       = function(..., value) { x = if (...length() == 1L && is.list(..1)) unclass(..1) else list(...); pcount(..., value = value) == length(x) }                                                                     
@@ -28,7 +39,7 @@ psum        = function(..., na.rm=FALSE) .Call(CpsumR,  na.rm, if (...length() =
 setlevels   = function(x, old = levels(x), new, skip_absent=FALSE) invisible(.Call(CsetlevelsR, x, old, new, skip_absent))
 topn        = function(vec, n=6L, decreasing=TRUE, hasna=TRUE,index=TRUE) if(index) .Call(CtopnR, vec, n, decreasing, hasna, NULL) else vec[.Call(CtopnR, vec, n, decreasing, hasna, NULL)]
 uniqLen     = function(x) .Call(CdupLenR, x)
-vswitch     = function(x, values, outputs, default=NULL, nThread=getOption("kit.nThread"), checkEnc = TRUE) .Call(CvswitchR, x, values, outputs, default, nThread, checkEnc)
+vswitch     = function(x, values, outputs, default=NULL, nThread=getOption("kit.nThread"), checkEnc = TRUE) .Call(CvswitchR, x, values, outputs, default, kit_nThread(nThread), checkEnc)
 
 .onUnload   = function(libpath) library.dynam.unload("kit", libpath) #nocov
 
@@ -47,7 +58,8 @@ vswitch     = function(x, values, outputs, default=NULL, nThread=getOption("kit.
 } #nocov
 
 pcount      = function(..., value) {
-  if(is.na(value[1])) {
+  if (length(value) != 1L) stop("Argument 'value' must be non-NULL and length 1.")
+  if(isTRUE(is.na(value[1]))) {
     .Call(CpcountNAR, if (...length() == 1L && is.list(..1)) ..1 else list(...))
   } else {
     .Call(CpcountR, value, if (...length() == 1L && is.list(..1)) ..1 else list(...))
@@ -56,7 +68,7 @@ pcount      = function(..., value) {
 
 psort = function(x, decreasing = FALSE, na.last = NA, nThread=getOption("kit.nThread"), c.locale = TRUE) {
   if (typeof(x) == "character") {
-    return(.Call(CcpsortR, x, decreasing, nThread, na.last, NULL, FALSE, c.locale))
+    return(.Call(CcpsortR, x, decreasing, kit_nThread(nThread), na.last, NULL, FALSE, c.locale))
   }
   warning("Function 'psort' was only implemented for character vectors. Defaulting to base::sort.")
   sort(x, decreasing = decreasing, na.last = na.last,method = if(c.locale) "radix" else "quick")

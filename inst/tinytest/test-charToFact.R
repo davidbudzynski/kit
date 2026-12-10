@@ -21,7 +21,8 @@ x1 = sample(c(letters,LETTERS),1e2,TRUE)
   expect_identical(charToFact(x1), as.factor(x1), info="charToFact-0021.003")
 
 
-  expect_error(charToFact(c("2L","1L","3L"),nThread=1), pattern = "Argument 'nThread' (double) must be of type integer.", fixed = TRUE, info="charToFact-0021.004")
+  # double nThread is clamped like every other threaded function (audit finding: psort/charToFact used to reject it)
+  expect_identical(charToFact(c("2L","1L","3L"),nThread=1), as.factor(c("2L","1L","3L")), info="charToFact-0021.004")
 
 
   expect_error(charToFact(1L), pattern = "Argument 'x' must be of type character.", fixed = TRUE, info="charToFact-0021.005")

@@ -149,7 +149,8 @@ x11 = rep(x10,3L)
   expect_error(psort(x1,decreasing = 2), pattern = "Argument 'decreasing' must be TRUE or FALSE.", fixed = TRUE, info="psort-0020.053")
 
 
-  expect_error(psort(c("2L","1L","3L"),nThread=1), pattern = "Argument 'nThread' (double) must be of type integer.", fixed = TRUE, info="psort-0020.056")
+  # double nThread is clamped like every other threaded function (audit finding: psort/charToFact used to reject it)
+  expect_identical(psort(c("2L","1L","3L"),nThread=1), sort(c("2L","1L","3L")), info="psort-0020.056")
 
 
   expect_error(psort(x1,c.locale = NA), pattern = "Argument 'c.locale' must be TRUE or FALSE.", fixed = TRUE, info="psort-0020.058")

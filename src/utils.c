@@ -54,6 +54,14 @@ SEXP setlevelsR(SEXP x, SEXP old_lvl, SEXP new_lvl, SEXP skip_absent) {
   const bool absent = !LOGICAL(skip_absent)[0];
   SEXP xchar = PROTECT(getAttrib(x, R_LevelsSymbol));
   const R_xlen_t nx = xlength(xchar);
+  int xprotect = 0;
+  if (isMixEnc(old_lvl) || isMixEnc(new_lvl) || (nx > 0 && isMixEnc(xchar)) ||
+      (nx > 0 && (getCharCE(STRING_PTR_RO(old_lvl)[0]) != getCharCE(STRING_PTR_RO(xchar)[0]) ||
+                  getCharCE(STRING_PTR_RO(new_lvl)[0]) != getCharCE(STRING_PTR_RO(xchar)[0])))) {
+    old_lvl = PROTECT(enc2UTF8(old_lvl)); xprotect++;
+    new_lvl = PROTECT(enc2UTF8(new_lvl)); xprotect++;
+    xchar = PROTECT(enc2UTF8(xchar)); xprotect++;
+  }
   SEXP newlvl = PROTECT(duplicate(xchar));
 
   // Hash 'old' once so the levels are scanned once. The replacement is built
@@ -99,7 +107,7 @@ SEXP setlevelsR(SEXP x, SEXP old_lvl, SEXP new_lvl, SEXP skip_absent) {
     error("'new' introduces duplicated levels in 'x'. Please make sure no duplicated values are introduced.");
   }
   setAttrib(x, R_LevelsSymbol, newlvl);
-  UNPROTECT(2);
+  UNPROTECT(2 + xprotect);
   return x;
 }
 
@@ -124,6 +132,8 @@ SEXP countR(SEXP x, SEXP y) {
     }
     UNPROTECT(2);
   }
+  int xprotect = 0; /* set only by the STRSXP restart below */
+  bool mixed_ce = false;
   R_xlen_t cnt = 0;
   switch(tx) {
   case LGLSXP: {
@@ -164,16 +174,34 @@ SEXP countR(SEXP x, SEXP y) {
   } break;
   case STRSXP: {
     const char* py = RCHAR(y, 0);
+    const cetype_t y_ce = getCharCE(STRING_PTR_RO(y)[0]);
+    kit_ce_cache_entry *ce_cache = (kit_ce_cache_entry *) R_alloc(8192, sizeof(kit_ce_cache_entry));
+    memset(ce_cache, 0, 8192 * sizeof(kit_ce_cache_entry));
     for (ssize_t i=0; i<len_x; ++i) {
-      if (RCHAR(x, i) == py) {
+      const SEXP e = STRING_ELT(x, i);
+      if (CHAR(e) == py) {
         cnt++;
+      } else if (kit_cached_ce(ce_cache, 8191, e) != y_ce) {
+        mixed_ce = true; /* a differently-encoded equal string would be missed */
       }
     }
   } break;
   default:
     error("Type %s is not supported.", type2char(tx));
   }
-  return cnt > INT_MAX ? ScalarReal((double)cnt) : ScalarInteger((int)cnt);
+  if (mixed_ce) {
+    SEXP xc = PROTECT(enc2UTF8(x));
+    SEXP yc = PROTECT(enc2UTF8(y));
+    if (!kit_same_string_ptrs(x, xc) || STRING_PTR_RO(y)[0] != STRING_PTR_RO(yc)[0]) {
+      SEXP r = countR(xc, yc);
+      UNPROTECT(2 + xprotect);
+      return r;
+    }
+    UNPROTECT(2);
+  }
+  { SEXP ans = cnt > INT_MAX ? ScalarReal((double)cnt) : ScalarInteger((int)cnt);
+    if (xprotect) UNPROTECT(2);
+    return ans; }
 }
 
 SEXP countNAR(SEXP x) {
@@ -426,8 +454,8 @@ SEXP addColToDataFrame(SEXP df, SEXP mcol, SEXP coln) {
   return dfo;
 }
 
-// Try to improve this by removing element in the loop or initilising at 0 
-SEXP countOccurR(SEXP x) { // can be improved for factors
+// Try to improve this by removing element in the loop or initilising at 0
+SEXP countOccurR(SEXP x) {
   if (isDataFrame(x)) {
     SEXP ans = PROTECT(countOccurDataFrameR(x));
     UNPROTECT(1);
@@ -438,6 +466,55 @@ SEXP countOccurR(SEXP x) { // can be improved for factors
   }
   const R_xlen_t n = xlength(x);
   const SEXPTYPE tx = UTYPEOF(x);
+  if (isFactor(x) || tx == LGLSXP) {
+    /* Counting by code: O(levels) memory instead of a 2n hash table plus two
+       n-length arrays, same first-occurrence order as the generic path.
+       Invalid factor codes collapse into the NA slot, like funique(). */
+    if (n >= 1073741824) {
+      error("Length of 'x' is too large. (Long vector not supported yet)"); // # nocov
+    }
+    const bool isfact = isFactor(x);
+    const R_xlen_t nlev = isfact ? XLENGTH(getAttrib(x, R_LevelsSymbol)) : 0;
+    const R_xlen_t nslot = isfact ? nlev + 1 : 3;
+    int *restrict cnt = (int*) R_Calloc(nslot, int);
+    int *restrict order = (int*) R_Calloc(nslot, int);
+    const int *restrict px = INTEGER(x);
+    R_xlen_t distinct = 0;
+    for (R_xlen_t i = 0; i < n; ++i) {
+      const int cs = isfact ? (((unsigned) px[i] > (unsigned) nlev) ? 0 : px[i])
+                            : (((unsigned) px[i] > 1U) ? 2 : px[i]);
+      if (cnt[cs] == 0) order[distinct++] = cs;
+      cnt[cs]++;
+    }
+    SEXP ans_f = PROTECT(allocVector(VECSXP, 2));
+    SEXP var = PROTECT(allocVector(tx, distinct));
+    SEXP cnts = PROTECT(allocVector(INTSXP, distinct));
+    int *restrict pvar = INTEGER(var);
+    int *restrict pcnts = INTEGER(cnts);
+    for (R_xlen_t d = 0; d < distinct; ++d) {
+      const int cs = order[d];
+      pcnts[d] = cnt[cs];
+      pvar[d] = isfact ? (cs == 0 ? NA_INTEGER : cs) : (cs == 2 ? NA_LOGICAL : cs);
+    }
+    SET_VECTOR_ELT(ans_f, 0, var);
+    SET_VECTOR_ELT(ans_f, 1, cnts);
+    R_Free(cnt);
+    R_Free(order);
+    copyMostAttrib(x, var);
+    classgets(ans_f, STR_DF);
+    SEXP nam = PROTECT(allocVector(STRSXP, 2));
+    SET_STRING_ELT(nam, 0, mkChar("Variable"));
+    SET_STRING_ELT(nam, 1, mkChar("Count"));
+    namesgets(ans_f, nam);
+    SEXP rownam = PROTECT(allocVector(INTSXP, 2));
+    INTEGER(rownam)[0] = NA_INTEGER;
+    INTEGER(rownam)[1] = -(int)distinct;
+    setAttrib(ans_f, R_RowNamesSymbol, rownam);
+    UNPROTECT(5);
+    return ans_f;
+  }
+  int xprotect = 0; /* set only by the STRSXP restart below */
+  int first_ce = -1; bool mixed_ce = false;
   int K;
   size_t M;
   if (tx == INTSXP || tx == STRSXP || tx == REALSXP || tx == CPLXSXP ) {
@@ -462,8 +539,10 @@ SEXP countOccurR(SEXP x) { // can be improved for factors
   }
   R_xlen_t count = 0;
   int *restrict h = (int*)calloc(M, sizeof(int));
+  if (h == NULL) error("Out of memory in 'countOccur()'.");
   SEXP ans_ct = PROTECT(allocVector(INTSXP, n));
   int *restrict pans_l = (int*)calloc(n, sizeof(int));
+  if (pans_l == NULL) { free(h); error("Out of memory in 'countOccur()'."); }
   int *restrict pans_ct = INTEGER(ans_ct);
   SEXP ans_f = PROTECT(allocVector(VECSXP, 2));
   switch (tx) {
@@ -619,6 +698,8 @@ SEXP countOccurR(SEXP x) { // can be improved for factors
       pans_l[i]++;
       pans_ct[i] = 1;
       count++;
+      if (first_ce < 0) first_ce = kit_ce_group(getCharCE(px[i]));
+      else if (kit_ce_group(getCharCE(px[i])) != first_ce) mixed_ce = true;
       sbl:;
     }
     SET_VECTOR_ELT(ans_f, 0, PROTECT(allocVector(tx, count)));
@@ -634,6 +715,13 @@ SEXP countOccurR(SEXP x) { // can be improved for factors
     }
   } break;
   }
+  if (mixed_ce) {
+    SEXP xc = PROTECT(kit_enc2utf8_copy(x));
+    free(pans_l); free(h);
+    SEXP r = countOccurR(xc);
+    UNPROTECT(5 + xprotect);
+    return r;
+  }
   free(pans_l);
   free(h);
   copyMostAttrib(x, PTR_ETL(ans_f, 0));
@@ -646,7 +734,7 @@ SEXP countOccurR(SEXP x) { // can be improved for factors
   INTEGER(rownam)[0] = NA_INTEGER;
   INTEGER(rownam)[1] = -(int)count;
   setAttrib(ans_f, R_RowNamesSymbol, rownam);
-  UNPROTECT(6);
+  UNPROTECT(6 + xprotect);
   return ans_f;
 }
 
@@ -660,6 +748,7 @@ SEXP countOccurDataFrameR(SEXP x) { // move to matrix if possible (change hash a
   if (len_i > INT_MAX || len_i > INT_MAX / len_x) { // the row ids h[id] = (int) i + 1 and the (int) casts in allocMatrix below truncate above INT_MAX
     error("Length of 'x' is too large. (Long vector not supported yet)");
   }
+  kit_validate_df_columns(x);
   SEXP mlv = PROTECT(allocMatrix(INTSXP, (int)len_i, (int)len_x));
   for (R_xlen_t i = 0; i < len_x; ++i) {
     memcpy(INTEGER(mlv)+i*len_i, INTEGER(PROTECT(dupVecIndexOnlyR(px[i]))), (size_t)len_i*sizeof(int));
@@ -674,8 +763,10 @@ SEXP countOccurDataFrameR(SEXP x) { // move to matrix if possible (change hash a
   }
   R_xlen_t count = 0;
   int *restrict h = (int*)calloc(M, sizeof(int));
+  if (h == NULL) error("Out of memory in 'countOccur()'.");
   SEXP ans_ct = PROTECT(allocVector(INTSXP, len_i));
   int *restrict pans_l = (int*)calloc(len_i, sizeof(int));
+  if (pans_l == NULL) { free(h); error("Out of memory in 'countOccur()'."); }
   int *restrict pans_ct = INTEGER(ans_ct);
   const int *restrict v = INTEGER(mlv);
   size_t id = 0;
@@ -725,6 +816,7 @@ SEXP dfToMatrix(SEXP df) {
   if (len_x > 0 && len_i > INT_MAX / len_x) { // the flat index j + i*len_i overflows int below
     error("Length of 'x' is too large. (Long vector not supported yet)");
   }
+  if (len_x > 0) kit_validate_df_columns(df);
   SEXP mlv = PROTECT(allocMatrix(tx, (int)len_i, (int)len_x));
   switch(tx) {
   case LGLSXP :{

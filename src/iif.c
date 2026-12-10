@@ -308,8 +308,14 @@ SEXP nifR(SEXP na, SEXP rho, SEXP args) {
   const int dn = n-1;
   for (int i=0; i<n; ++i) {
     const bool imask = i==0;
-    REPROTECT(cons = eval(PTR_ETL(args, 2*i), rho), Icons);
-    REPROTECT(outs = eval(PTR_ETL(args, 2*i+1), rho), Iouts);
+    if (imask) { /* reuse the first evaluation above: evaluating twice would
+                    run side effects twice and could change length/type */
+      REPROTECT(cons = cons0, Icons);
+      REPROTECT(outs = out0, Iouts);
+    } else {
+      REPROTECT(cons = eval(PTR_ETL(args, 2*i), rho), Icons);
+      REPROTECT(outs = eval(PTR_ETL(args, 2*i+1), rho), Iouts);
+    }
     if (isS4(outs)) {
       error("S4 class objects are not supported.");
     }

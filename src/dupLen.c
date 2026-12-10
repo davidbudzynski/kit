@@ -52,7 +52,7 @@ SEXP dupLenDataFrameR(SEXP x) {
     return ScalarInteger(kit_data_frame_nrows(x) > 0 ? 1 : 0);
   }
   bool allT = true;
-  const SEXPTYPE t0 = UTYPEOF(px[0]); 
+  const SEXPTYPE t0 = UTYPEOF(px[0]);
   for (int i = 1; i < len_x; ++i) {
     if (UTYPEOF(px[i]) != t0) {
       allT = false;
@@ -68,6 +68,7 @@ SEXP dupLenDataFrameR(SEXP x) {
   if (len_i > INT_MAX || (len_x > 0 && len_i > INT_MAX / len_x)) { // the row ids h[id] = (int) i + 1 and the (int) casts in allocMatrix below truncate above INT_MAX
     error("Length of 'x' is too large. (Long vector not supported yet)");
   }
+  kit_validate_df_columns(x);
   SEXP mlv = PROTECT(allocMatrix(INTSXP, (int)len_i, (int)len_x));
   for (R_xlen_t i = 0; i < len_x; ++i) {
     memcpy(INTEGER(mlv)+i*len_i, INTEGER(PROTECT(dupVecIndexOnlyR(px[i]))), (size_t)len_i*sizeof(int));
@@ -115,7 +116,25 @@ SEXP dupLenDataFrameR(SEXP x) {
  *  Matrix
  */
 
+
+/* Shared forward row-hash loop for dupLenMatrixR (count distinct rows). */
+#define DUPLEN_MATRIX_LOOP(TAG, HASHFN, NEQ) do { \
+  for (R_xlen_t i = 0; i < len_i; ++i) { \
+    id = HASHFN(px, i, len_i, len_x, K); \
+    while (h[id]) { \
+      for (R_xlen_t j = 0; j < len_x; ++j) { if (NEQ) goto l##TAG##1; } \
+      goto l##TAG##2; \
+      l##TAG##1:; \
+      id++; id %= M; \
+    } \
+    h[id] = (int) i + 1; count++; KIT_GROW_ROWS(); \
+    l##TAG##2:; \
+  } \
+} while (0)
+
 SEXP dupLenMatrixR(SEXP x) {
+  int xprotect = 0;
+  if (UTYPEOF(x) == STRSXP && isMixEnc(x)) { x = PROTECT(kit_enc2utf8_copy(x)); xprotect = 1; }
   const R_xlen_t len_x = ncols(x);
   const R_xlen_t len_i = nrows(x);
   size_t M = 256;
@@ -138,111 +157,31 @@ SEXP dupLenMatrixR(SEXP x) {
     const int *restrict px = LOGICAL(x);
     rowctx.px = px;
     grow = kit_grow_rows_lgl;
-    for (R_xlen_t i = 0; i < len_i; ++i) {
-      id = kit_hash_rows_lgl(px, i, len_i, len_x, K);
-      while (h[id]) {
-        for (R_xlen_t j = 0; j < len_x; ++j) {
-          if (px[h[id]-1+j*len_i] != px[i+j*len_i]) {
-            goto labelml1; // # nocov
-          }
-        }
-        goto labelml2;
-        labelml1:;// # nocov
-        id++; id %= M; // # nocov
-      }
-      h[id] = (int) i + 1;
-      count++;
-      KIT_GROW_ROWS();
-      labelml2:;
-    }
+    DUPLEN_MATRIX_LOOP(lgl, kit_hash_rows_lgl, px[h[id]-1+j*len_i] != px[i+j*len_i]);
   } break;
   case INTSXP : {
     const int *restrict px = INTEGER(x);
     rowctx.px = px;
     grow = kit_grow_rows_int;
-    for (R_xlen_t i = 0; i < len_i; ++i) {
-      id = kit_hash_rows_int(px, i, len_i, len_x, K);
-      while (h[id]) {
-        for (R_xlen_t j = 0; j < len_x; ++j) {
-          if (px[h[id]-1+j*len_i] != px[i+j*len_i]) {
-            goto labelmi1; // # nocov
-          }
-        }
-        goto labelmi2;
-        labelmi1:;
-        id++; id %= M; // # nocov
-      }
-      h[id] = (int) i + 1;
-      count++;
-      KIT_GROW_ROWS();
-      labelmi2:;
-    }
+    DUPLEN_MATRIX_LOOP(int, kit_hash_rows_int, px[h[id]-1+j*len_i] != px[i+j*len_i]);
   } break;
   case REALSXP : {
     const double *restrict px = REAL(x);
     rowctx.px = px;
     grow = kit_grow_rows_real;
-    for (R_xlen_t i = 0; i < len_i; ++i) {
-      id = kit_hash_rows_real(px, i, len_i, len_x, K);
-      while (h[id]) {
-        for (R_xlen_t j = 0; j < len_x; ++j) {
-          if (!REQUAL(px[h[id]-1+j*len_i], px[i+j*len_i])) {
-            goto labelmr1;
-          }
-        }
-        goto labelmr2;
-        labelmr1:;
-        id++; id %= M;
-      }
-      h[id] = (int) i + 1;
-      count++;
-      KIT_GROW_ROWS();
-      labelmr2:;
-    }
+    DUPLEN_MATRIX_LOOP(dbl, kit_hash_rows_real, !REQUAL(px[h[id]-1+j*len_i], px[i+j*len_i]));
   } break;
   case CPLXSXP : {
     const Rcomplex *restrict px = COMPLEX(x);
     rowctx.px = px;
     grow = kit_grow_rows_cplx;
-    for (R_xlen_t i = 0; i < len_i; ++i) {
-      id = kit_hash_rows_cplx(px, i, len_i, len_x, K);
-      while (h[id]) {
-        for (R_xlen_t j = 0; j < len_x; ++j) {
-          if (!CEQUAL(px[h[id]-1+j*len_i], px[i+j*len_i])) {
-            goto labelmc1;
-          }
-        }
-        goto labelmc2;
-        labelmc1:;
-        id++; id %= M;
-      }
-      h[id] = (int) i + 1;
-      count++;
-      KIT_GROW_ROWS();
-      labelmc2:;
-    }
+    DUPLEN_MATRIX_LOOP(cplx, kit_hash_rows_cplx, !CEQUAL(px[h[id]-1+j*len_i], px[i+j*len_i]));
   } break;
   case STRSXP : {
     const SEXP *restrict px = STRING_PTR_RO(x);
     rowctx.px = px;
     grow = kit_grow_rows_str;
-    for (R_xlen_t i = 0; i < len_i; ++i) {
-      id = kit_hash_rows_str(px, i, len_i, len_x, K);
-      while (h[id]) {
-        for (R_xlen_t j = 0; j < len_x; ++j) {
-          if (px[h[id]-1+j*len_i] != px[i+j*len_i]) {
-            goto labelms1; // # nocov
-          }
-        }
-        goto labelms2;
-        labelms1:; // # nocov
-        id++; id %= M; // # nocov
-      }
-      h[id] = (int) i + 1;
-      count++;
-      KIT_GROW_ROWS();
-      labelms2:;
-    }
+    DUPLEN_MATRIX_LOOP(str, kit_hash_rows_str, px[h[id]-1+j*len_i] != px[i+j*len_i]);
   } break;
   default: {
     R_Free(h);
@@ -250,7 +189,7 @@ SEXP dupLenMatrixR(SEXP x) {
   }
   }
   R_Free(h);
-  return ScalarInteger(count);
+  { SEXP ans = ScalarInteger(count); if (xprotect) UNPROTECT(1); return ans; }
 }
 
 /*
@@ -296,6 +235,8 @@ SEXP dupLenVecR(SEXP x) {
   }
   const R_xlen_t n = xlength(x);
   const SEXPTYPE tx = UTYPEOF(x);
+  int xprotect = 0; /* set only by the STRSXP restart below */
+  int first_ce = -1; bool mixed_ce = false;
   int K = 8;
   size_t M = 256;
   size_t Mbase = 256;
@@ -395,11 +336,20 @@ SEXP dupLenVecR(SEXP x) {
       }
       h[id] = (int) i + 1;
       count++;
+      if (first_ce < 0) first_ce = kit_ce_group(getCharCE(px[i]));
+      else if (kit_ce_group(getCharCE(px[i])) != first_ce) mixed_ce = true;
       KIT_GROW_STR();
       sbl:;
     }
   } break;
   }
+  if (mixed_ce) {
+    SEXP xc = PROTECT(kit_enc2utf8_copy(x));
+    R_Free(h);
+    SEXP r = dupLenVecR(xc);
+    UNPROTECT(1 + xprotect);
+    return r;
+  }
   R_Free(h);
-  return ScalarInteger(count);
+  { SEXP ans = ScalarInteger(count); if (xprotect) UNPROTECT(1); return ans; }
 }

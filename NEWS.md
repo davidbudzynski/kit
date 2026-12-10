@@ -40,6 +40,28 @@
 
 - Fix a mapping leak in `getData` where the wrong region was unmapped during cleanup.
 
+- Fix crashes and garbage results on malformed data frames (unequal column lengths, matrix columns) in `funique()`/`fduplicated()`/`uniqLen()`/`countOccur()`: all columns are now validated up front and such frames error cleanly instead of reading past the shorter column.
+
+- Fix `nif()` evaluating its first condition/output pair twice: the first evaluation is now reused, so side effects run once and a first pair whose type/length changes between calls can no longer be misread.
+
+- Fix character hashing by CHARSXP pointer treating the same text in different encodings as different values: `funique()`/`fduplicated()`/`uniqLen()`/`countOccur()`/`count()`/`pcount()`/`charToFact()`/`psort()`/`fpos()`/`setlevels()` now detect mixed encodings (at insertion points on the hot paths, so uniform inputs pay no extra pass) and restart once on a UTF-8 copy.
+
+- Fix out-of-memory crashes in `psort()`/`charToFact()`/`countOccur()`: raw `malloc`/`calloc` results are now checked and raise a normal R error.
+
+- Fix torn reads in `shareData()`/`getData()`: the length segment now carries a commit token (odd while writing, even when complete, published last). A `getData()` racing a re-share of the same name fails with an error instead of returning a mixture of two payloads.
+
+- Make `kit.nThread` handling uniform: `psort()`/`charToFact()` now accept the same values as `iif()`/`vswitch()`/`nswitch()` (a plain number, including `options(kit.nThread = 2)`; `NULL`/`NA`/non-numeric/length ≠ 1 means one thread) instead of rejecting non-integer types.
+
+- Remove shared mutable state from `psort()`/`charToFact()`: the lookup table size is now passed explicitly and probing is bounded, so a lookup miss errors instead of looping forever. Also merges the ascending/descending radix sorts into one.
+
+- Speed up and bound memory: `fpos()` no longer allocates the full search space when only the first match is wanted; `countOccur()` counts factors/logicals by code in O(levels) memory (and is several times faster there); `fpmin()`/`fpmax()`/`prange()` now preserve the NaN-vs-NA kind of missing results like base `pmin()`/`pmax()`.
+
+- `topn()` empty input now returns `integer(0)` (previously warned then errored), and `n` of length ≠ 1 errors clearly. `pcount(value = NULL)` gets a clear message.
+
+- Internal clean-up with no behaviour change: the duplicated per-type loops in the matrix/index duplicate paths, `nswitch()`, `fpos()`, and `fpmin()`/`fpmax()` are generated from single loop bodies, and `topn()` uses its bounded heap for all numeric sizes (with the existing radix fallback for large `n` and many replacements) instead of four copied scan implementations plus a rescan bail-out. Dead commented-out code in `pprod()`/`psort()` removed.
+
+- Tests/CI: regression tests for all of the above; the cheap >2^31 ALTREP `topn()` cases now run unconditionally, and macOS CI installs libomp so the OpenMP determinism tests run there too.
+
 ### Notes
 
 - Speed up `setlevels()` from quadratic to linear by hashing `old` once and scanning the levels once. The factor's data is no longer duplicated: the levels are changed in place and `x` is returned (#136).

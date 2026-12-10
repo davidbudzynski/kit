@@ -38,3 +38,14 @@ expect_true(no_error(kit:::.onAttach(NULL, "kit")), info="nthnull-attach-006")
 options(kit.nThread = NULL)
 expect_identical(iif(c(TRUE, FALSE), 1L, 0L), c(1L, 0L), info="nthnull-iif-001")
 expect_identical(vswitch(c("a", "b"), "a", 1L), c(1L, NA_integer_), info="nthnull-vswitch-001")
+
+# --- audit: every threaded function tolerates the same kit.nThread values ---
+for (optval in list(NULL, NA_integer_, NA, 2, 2L, 0L, "2", c(1L, 2L))) {
+  options(kit.nThread = optval)
+  expect_identical(psort(c("b", "a")), c("a", "b"), info = "audit-nthread-psort-001")
+  expect_identical(charToFact(c("b", "a")), factor(c("b", "a")), info = "audit-nthread-charToFact-001")
+  expect_identical(iif(c(TRUE, FALSE), 1L, 0L), c(1L, 0L), info = "audit-nthread-iif-001")
+}
+options(kit.nThread = 2)
+expect_identical(psort(c("b", "a")), c("a", "b"), info = "audit-nthread-double-001")
+options(kit.nThread = old_nthread)

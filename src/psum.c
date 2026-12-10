@@ -245,43 +245,14 @@ SEXP pprodR(SEXP na, SEXP args) {
   if (hasFactor) {
     error("Function 'pprod' is not meaningful for factors.");
   }
-  if(anstype != CPLXSXP) anstype = REALSXP; // Disabling integer return, see note below.
+  if(anstype != CPLXSXP) anstype = REALSXP; // like base::prod(): always double for non-complex input
   int nprotect=1;
   SEXP ans = anstype != type0 ? PROTECT(coerceVector(args0, anstype)) : PROTECT(duplicate(args0));
   const bool narm = asLogical(na);
   switch(anstype) {
-  // NOTE: Disabling integer return, as base::prod() only returns doubles. Useful to avoid integer overflows. 
-  // case LGLSXP:   // pprod can basically work like pall() for logical arguments, and also works if some arguments are not logical..
-  // case INTSXP: { // Multiplication will likely cause integer overflows. So likely that base::prod only returns doubles, see typeof(base::prod(1:4))...
-  //                // So the question is should there be integer return at all, or rather double return if all inputs are integer or logical..
-  //   int *restrict pans =INTEGER(ans);
-  //   if(narm) {
-  //     for (ssize_t j = 0; j < len0; ++j) {
-  //       if (pans[j] == NA_INTEGER) {
-  //         pans[j] = 1; 
-  //       }
-  //     }
-  //   }
-  //   for (int i = 1; i < n; ++i) {
-  //     int *pa = INTEGER(PTR_ETL(args, i));
-  //     if (narm) {
-  //       for (ssize_t j = 0; j < len0; ++j) {
-  //         pans[j] = pa[j]==NA_INTEGER ? pans[j] : (pans[j] * pa[j]);
-  //       }
-  //     } else {
-  //       for (ssize_t j = 0; j < len0; ++j) {
-  //         pans[j] = (pans[j] == NA_INTEGER || pa[j] == NA_INTEGER) ? NA_INTEGER : (pans[j] * pa[j]);
-  //       }
-  //     }
-  //   }
-  //   // if(anstype == LGLSXP) SET_TYPEOF(ans, LGLSXP); // Not needed, can use pall() instead if we want this...
-  // } break;
   case REALSXP: {
     double *restrict pans = REAL(ans);
-    // Since the return value is always double, even if all inputs are integers or logical values, need a more efficient solution here...
-    // SEXP dbl_a = R_NilValue;
-    // PROTECT_INDEX Idbl;
-    // PROTECT_WITH_INDEX(dbl_a, &Idbl); nprotect++;
+    // Return is always double (like base::prod), handled per-argument below without coercing int/logical args.
     if(narm) {
       for (ssize_t j = 0; j < len0; ++j) {
         if (ISNAN(pans[j])) {
@@ -291,12 +262,6 @@ SEXP pprodR(SEXP na, SEXP args) {
     }
     for (int i = 1; i < n; ++i) {
       SEXPTYPE targsi = UTYPEOF(PTR_ETL(args, i));
-      // if (targsi != anstype) {
-      //   REPROTECT(dbl_a = coerceVector(PTR_ETL(args, i), anstype), Idbl);
-      // } else {
-      //   REPROTECT(dbl_a = PTR_ETL(args, i), Idbl);
-      // }
-      // double *pa = REAL(dbl_a);
       if(targsi == anstype) {
         double *pa = REAL(PTR_ETL(args, i));
         if (narm) {
@@ -633,6 +598,14 @@ SEXP pcountR(SEXP x, SEXP args) {
     }
   }
   UNPROTECT(1 + nprotect);
+  int xprotect = 0; /* set only by the STRSXP restart below */
+  bool mixed_ce = false;
+  const cetype_t px_ce = (anstype == STRSXP && len0 > 0) ? getCharCE(STRING_PTR_RO(x)[0]) : CE_NATIVE;
+  kit_ce_cache_entry *ce_cache = NULL;
+  if (anstype == STRSXP) {
+    ce_cache = (kit_ce_cache_entry *) R_alloc(8192, sizeof(kit_ce_cache_entry));
+    memset(ce_cache, 0, 8192 * sizeof(kit_ce_cache_entry));
+  }
   SEXP ans;
   if (len0 > INT_MAX) {
     ans = PROTECT(allocVector(REALSXP, len0)); // # nocov start
@@ -688,8 +661,11 @@ SEXP pcountR(SEXP x, SEXP args) {
       for (int i = 0; i < n; ++i) {
         const SEXP pa = PTR_ETL(args, i);
         for (ssize_t j = 0; j < len0; ++j) {
-          if (RCHAR(pa, j) == px) {
+          const SEXP e = STRING_ELT(pa, j);
+          if (CHAR(e) == px) {
             pans[j]++;
+          } else if (kit_cached_ce(ce_cache, 8191, e) != px_ce) {
+            mixed_ce = true;
           }
         }
       }
@@ -749,15 +725,33 @@ SEXP pcountR(SEXP x, SEXP args) {
       for (int i = 0; i < n; ++i) {
         const SEXP pa = PTR_ETL(args, i);
         for (ssize_t j = 0; j < len0; ++j) {
-          if (RCHAR(pa, j) == px) {
+          const SEXP e = STRING_ELT(pa, j);
+          if (CHAR(e) == px) {
             pans[j]++;
+          } else if (kit_cached_ce(ce_cache, 8191, e) != px_ce) {
+            mixed_ce = true;
           }
         }
       }
     } break;
     }
   }
-  UNPROTECT(1);
+  if (mixed_ce) {
+    SEXP xc = PROTECT(enc2UTF8(x));
+    SEXP args2 = PROTECT(duplicate(args));
+    bool changed = !kit_same_string_ptrs(x, xc);
+    for (int i = 0; i < n; ++i) {
+      SET_VECTOR_ELT(args2, i, enc2UTF8(PTR_ETL(args2, i)));
+      if (!changed && !kit_same_string_ptrs(PTR_ETL(args, i), PTR_ETL(args2, i))) changed = true;
+    }
+    if (changed) {
+      SEXP r = pcountR(xc, args2);
+      UNPROTECT(3 + xprotect);
+      return r;
+    }
+    UNPROTECT(2);
+  }
+  UNPROTECT(1 + xprotect);
   return ans;
 }
 
@@ -1046,343 +1040,190 @@ SEXP pfirstR(SEXP last, SEXP args) {
   return ans;
 }
 
-SEXP fpminR(SEXP na, SEXP args) {
-  if (!IS_BOOL(na)) {
-    error("Argument 'na.rm' must be TRUE or FALSE and length 1.");
-  }
-  const int n=length(args);
-  if (n < 1) {
-    error("Please supply at least 1 argument. (%d argument supplied)", n);
-  }
-  const SEXP args0 = PTR_ETL(args, 0);
-  SEXPTYPE anstype = UTYPEOF(args0);
-  SEXPTYPE type0 = anstype;
-  const R_xlen_t len0 = xlength(args0);
-  bool hasFactor = isFactor(args0);
-  if (anstype != LGLSXP && anstype != INTSXP && anstype != REALSXP) {
-    error("Argument %d is of type %s. Only integer/logical and double types are supported. "
-          "A data.frame (of the previous types) is also supported as a single input. ",
-          1, type2char(anstype));
-  }
-  for (int i = 1; i < n; ++i) {
-    SEXPTYPE type = UTYPEOF(PTR_ETL(args, i));
-    R_xlen_t len1 = xlength(PTR_ETL(args, i));
-    if (type != LGLSXP && type != INTSXP && type != REALSXP) {
-      error("Argument %d is of type %s. Only integer/logical and double types are supported. " , i+1, type2char(type));
-    }
-    if (len1 != len0) {
-      error("Argument %d is of length %zu but argument %d is of length %zu. "
-      "If you wish to 'recycle' your argument, please use rep() to make this intent "
-      "clear to the readers of your code.", i+1, len1, 1, len0);
-    }
-    if (type > anstype) {
-      anstype = type;
-    }
-    hasFactor = hasFactor || isFactor(PTR_ETL(args, i));
-  }
-  if (hasFactor) {
-    error("Function 'fpmin' is not meaningful for factors.");
-  }
-  int nprotect=1;
-  const bool init_convert = (anstype != type0);
-  SEXP ans = init_convert ? PROTECT(allocVector(anstype, len0)) : PROTECT(duplicate(args0));
-  if (init_convert) {
-    copyMostAttrib(args0, ans);
-  }
-  const bool narm = asLogical(na);
-  switch(anstype) {
-  case LGLSXP:
-  case INTSXP: {
-    int *restrict pans = (anstype == LGLSXP) ? LOGICAL(ans) : INTEGER(ans);
-    if (init_convert) {
-      const int *restrict p0 = (type0 == LGLSXP) ? LOGICAL(args0) : INTEGER(args0);
-      for (ssize_t j = 0; j < len0; ++j) {
-        pans[j] = p0[j];
-      }
-    }
-    if(narm) {
-      int *restrict found = (int*)R_alloc(len0, sizeof(int));
-      for (ssize_t j = 0; j < len0; ++j) {
-        found[j] = pans[j] == NA_INTEGER ? 0 : 1;
-      }
-      for (int i = 1; i < n; ++i) {
-        const SEXP argi = PTR_ETL(args, i);
-        const int *restrict pa = (UTYPEOF(argi) == LGLSXP) ? LOGICAL(argi) : INTEGER(argi);
-        for (ssize_t j = 0; j < len0; ++j) {
-          if (pa[j] != NA_INTEGER) {
-            if (!found[j]) {
-              pans[j] = pa[j];
-              found[j] = 1;
-            } else if (pa[j] < pans[j]) {
-              pans[j] = pa[j];
-            }
-          }
-        }
-      }
-      for (ssize_t j = 0; j < len0; ++j) {
-        if (!found[j]) {
-          pans[j] = NA_INTEGER; // All values were NA
-        }
-      }
-    } else {
-      for (int i = 1; i < n; ++i) {
-        const SEXP argi = PTR_ETL(args, i);
-        const int *restrict pa = (UTYPEOF(argi) == LGLSXP) ? LOGICAL(argi) : INTEGER(argi);
-        for (ssize_t j = 0; j < len0; ++j) {
-          if (pans[j] == NA_INTEGER || pa[j] == NA_INTEGER) {
-            pans[j] = NA_INTEGER;
-          } else if (pa[j] < pans[j]) {
-            pans[j] = pa[j];
-          }
-        }
-      }
-    }
-  } break;
-  case REALSXP: {
-    double *restrict pans = REAL(ans);
-    if (init_convert) {
-      const int *restrict p0 = (type0 == LGLSXP) ? LOGICAL(args0) : INTEGER(args0);
-      for (ssize_t j = 0; j < len0; ++j) {
-        pans[j] = p0[j] == NA_INTEGER ? NA_REAL : (double)p0[j];
-      }
-    }
-    if(narm) {
-      int *restrict found = (int*)R_alloc(len0, sizeof(int));
-      for (ssize_t j = 0; j < len0; ++j) {
-        found[j] = ISNAN(pans[j]) ? 0 : 1;
-      }
-      for (int i = 1; i < n; ++i) {
-        const SEXP argi = PTR_ETL(args, i);
-        if (UTYPEOF(argi) == REALSXP) {
-          const double *restrict pa = REAL(argi);
-          for (ssize_t j = 0; j < len0; ++j) {
-            if (!ISNAN(pa[j])) {
-              if (!found[j]) {
-                pans[j] = pa[j];
-                found[j] = 1;
-              } else if (pa[j] < pans[j]) {
-                pans[j] = pa[j];
-              }
-            }
-          }
-        } else {
-          const int *restrict pa = (UTYPEOF(argi) == LGLSXP) ? LOGICAL(argi) : INTEGER(argi);
-          for (ssize_t j = 0; j < len0; ++j) {
-            if (pa[j] != NA_INTEGER) {
-              const double v = (double)pa[j];
-              if (!found[j]) {
-                pans[j] = v;
-                found[j] = 1;
-              } else if (v < pans[j]) {
-                pans[j] = v;
-              }
-            }
-          }
-        }
-      }
-      for (ssize_t j = 0; j < len0; ++j) {
-        if (!found[j]) {
-          pans[j] = NA_REAL; // All values were NA
-        }
-      }
-    } else {
-      for (int i = 1; i < n; ++i) {
-        const SEXP argi = PTR_ETL(args, i);
-        if (UTYPEOF(argi) == REALSXP) {
-          const double *restrict pa = REAL(argi);
-          for (ssize_t j = 0; j < len0; ++j) {
-            if (ISNAN(pans[j]) || ISNAN(pa[j])) {
-              pans[j] = NA_REAL;
-            } else if (pa[j] < pans[j]) {
-              pans[j] = pa[j];
-            }
-          }
-        } else {
-          const int *restrict pa = (UTYPEOF(argi) == LGLSXP) ? LOGICAL(argi) : INTEGER(argi);
-          for (ssize_t j = 0; j < len0; ++j) {
-            if (ISNAN(pans[j]) || pa[j] == NA_INTEGER) {
-              pans[j] = NA_REAL;
-            } else if ((double)pa[j] < pans[j]) {
-              pans[j] = (double)pa[j];
-            }
-          }
-        }
-      }
-    }
-  } break;
-  }
-  UNPROTECT(nprotect);
-  return ans;
+#if defined(__GNUC__) || defined(__clang__)
+#define KIT_FN_ALIGN __attribute__((aligned(64)))
+#else
+#define KIT_FN_ALIGN
+#endif
+#define KIT_FPMINMAX_FN(NAME, OP, FUNNAME) \
+KIT_FN_ALIGN SEXP NAME(SEXP na, SEXP args) { \
+  if (!IS_BOOL(na)) { \
+    error("Argument 'na.rm' must be TRUE or FALSE and length 1."); \
+  } \
+  const int n=length(args); \
+  if (n < 1) { \
+    error("Please supply at least 1 argument. (%d argument supplied)", n); \
+  } \
+  const SEXP args0 = PTR_ETL(args, 0); \
+  SEXPTYPE anstype = UTYPEOF(args0); \
+  SEXPTYPE type0 = anstype; \
+  const R_xlen_t len0 = xlength(args0); \
+  bool hasFactor = isFactor(args0); \
+  if (anstype != LGLSXP && anstype != INTSXP && anstype != REALSXP) { \
+    error("Argument %d is of type %s. Only integer/logical and double types are supported. " \
+          "A data.frame (of the previous types) is also supported as a single input. ", \
+          1, type2char(anstype)); \
+  } \
+  for (int i = 1; i < n; ++i) { \
+    SEXPTYPE type = UTYPEOF(PTR_ETL(args, i)); \
+    R_xlen_t len1 = xlength(PTR_ETL(args, i)); \
+    if (type != LGLSXP && type != INTSXP && type != REALSXP) { \
+      error("Argument %d is of type %s. Only integer/logical and double types are supported. " , i+1, type2char(type)); \
+    } \
+    if (len1 != len0) { \
+      error("Argument %d is of length %zu but argument %d is of length %zu. " \
+      "If you wish to 'recycle' your argument, please use rep() to make this intent " \
+      "clear to the readers of your code.", i+1, len1, 1, len0); \
+    } \
+    if (type > anstype) { \
+      anstype = type; \
+    } \
+    hasFactor = hasFactor || isFactor(PTR_ETL(args, i)); \
+  } \
+  if (hasFactor) { \
+    error("Function '" FUNNAME "' is not meaningful for factors."); \
+  } \
+  int nprotect=1; \
+  const bool init_convert = (anstype != type0); \
+  SEXP ans = init_convert ? PROTECT(allocVector(anstype, len0)) : PROTECT(duplicate(args0)); \
+  if (init_convert) { \
+    copyMostAttrib(args0, ans); \
+  } \
+  const bool narm = asLogical(na); \
+  switch(anstype) { \
+  case LGLSXP: \
+  case INTSXP: { \
+    int *restrict pans = (anstype == LGLSXP) ? LOGICAL(ans) : INTEGER(ans); \
+    if (init_convert) { \
+      const int *restrict p0 = (type0 == LGLSXP) ? LOGICAL(args0) : INTEGER(args0); \
+      for (ssize_t j = 0; j < len0; ++j) { \
+        pans[j] = p0[j]; \
+      } \
+    } \
+    if(narm) { \
+      int *restrict found = (int*)R_alloc(len0, sizeof(int)); \
+      for (ssize_t j = 0; j < len0; ++j) { \
+        found[j] = pans[j] == NA_INTEGER ? 0 : 1; \
+      } \
+      for (int i = 1; i < n; ++i) { \
+        const SEXP argi = PTR_ETL(args, i); \
+        const int *restrict pa = (UTYPEOF(argi) == LGLSXP) ? LOGICAL(argi) : INTEGER(argi); \
+        for (ssize_t j = 0; j < len0; ++j) { \
+          if (pa[j] != NA_INTEGER) { \
+            if (!found[j]) { \
+              pans[j] = pa[j]; \
+              found[j] = 1; \
+            } else if (pa[j] OP pans[j]) { \
+              pans[j] = pa[j]; \
+            } \
+          } \
+        } \
+      } \
+      for (ssize_t j = 0; j < len0; ++j) { \
+        if (!found[j]) { \
+          pans[j] = NA_INTEGER; \
+        } \
+      } \
+    } else { \
+      for (int i = 1; i < n; ++i) { \
+        const SEXP argi = PTR_ETL(args, i); \
+        const int *restrict pa = (UTYPEOF(argi) == LGLSXP) ? LOGICAL(argi) : INTEGER(argi); \
+        for (ssize_t j = 0; j < len0; ++j) { \
+          if (pans[j] == NA_INTEGER || pa[j] == NA_INTEGER) { \
+            pans[j] = NA_INTEGER; \
+          } else if (pa[j] OP pans[j]) { \
+            pans[j] = pa[j]; \
+          } \
+        } \
+      } \
+    } \
+  } break; \
+  case REALSXP: { \
+    double *restrict pans = REAL(ans); \
+    if (init_convert) { \
+      const int *restrict p0 = (type0 == LGLSXP) ? LOGICAL(args0) : INTEGER(args0); \
+      for (ssize_t j = 0; j < len0; ++j) { \
+        pans[j] = p0[j] == NA_INTEGER ? NA_REAL : (double)p0[j]; \
+      } \
+    } \
+    if(narm) { \
+      int *restrict found = (int*)R_alloc(len0, sizeof(int)); \
+      for (ssize_t j = 0; j < len0; ++j) { \
+        found[j] = ISNAN(pans[j]) ? 0 : 1; \
+      } \
+      for (int i = 1; i < n; ++i) { \
+        const SEXP argi = PTR_ETL(args, i); \
+        if (UTYPEOF(argi) == REALSXP) { \
+          const double *restrict pa = REAL(argi); \
+          for (ssize_t j = 0; j < len0; ++j) { \
+            if (!ISNAN(pa[j])) { \
+              if (!found[j]) { \
+                pans[j] = pa[j]; \
+                found[j] = 1; \
+              } else if (pa[j] OP pans[j]) { \
+                pans[j] = pa[j]; \
+              } \
+            } \
+          } \
+        } else { \
+          const int *restrict pa = (UTYPEOF(argi) == LGLSXP) ? LOGICAL(argi) : INTEGER(argi); \
+          for (ssize_t j = 0; j < len0; ++j) { \
+            if (pa[j] != NA_INTEGER) { \
+              const double v = (double)pa[j]; \
+              if (!found[j]) { \
+                pans[j] = v; \
+                found[j] = 1; \
+              } else if (v OP pans[j]) { \
+                pans[j] = v; \
+              } \
+            } \
+          } \
+        } \
+      } \
+      for (ssize_t j = 0; j < len0; ++j) { \
+        if (found[j] == 0) { \
+          int nanmiss = 0; \
+          for (int i = 0; i < n && !nanmiss; ++i) { \
+            const SEXP argi = PTR_ETL(args, i); \
+            if (UTYPEOF(argi) == REALSXP) { \
+              const double av = REAL(argi)[j]; \
+              nanmiss = ISNAN(av) && !R_IsNA(av); \
+            } \
+          } \
+          pans[j] = nanmiss ? R_NaN : NA_REAL; \
+        } \
+      } \
+    } else { \
+      for (int i = 1; i < n; ++i) { \
+        const SEXP argi = PTR_ETL(args, i); \
+        if (UTYPEOF(argi) == REALSXP) { \
+          const double *restrict pa = REAL(argi); \
+          for (ssize_t j = 0; j < len0; ++j) { \
+            if (ISNAN(pans[j]) || ISNAN(pa[j])) { \
+              pans[j] = ((ISNAN(pans[j]) && !R_IsNA(pans[j])) || (ISNAN(pa[j]) && !R_IsNA(pa[j]))) ? R_NaN : NA_REAL; \
+            } else if (pa[j] OP pans[j]) { \
+              pans[j] = pa[j]; \
+            } \
+          } \
+        } else { \
+          const int *restrict pa = (UTYPEOF(argi) == LGLSXP) ? LOGICAL(argi) : INTEGER(argi); \
+          for (ssize_t j = 0; j < len0; ++j) { \
+            if (ISNAN(pans[j]) || pa[j] == NA_INTEGER) { \
+              pans[j] = (ISNAN(pans[j]) && !R_IsNA(pans[j])) ? R_NaN : NA_REAL; \
+            } else if ((double)pa[j] OP pans[j]) { \
+              pans[j] = (double)pa[j]; \
+            } \
+          } \
+        } \
+      } \
+    } \
+  } break; \
+  } \
+  UNPROTECT(nprotect); \
+  return ans; \
 }
-
-SEXP fpmaxR(SEXP na, SEXP args) {
-  if (!IS_BOOL(na)) {
-    error("Argument 'na.rm' must be TRUE or FALSE and length 1.");
-  }
-  const int n=length(args);
-  if (n < 1) {
-    error("Please supply at least 1 argument. (%d argument supplied)", n);
-  }
-  const SEXP args0 = PTR_ETL(args, 0);
-  SEXPTYPE anstype = UTYPEOF(args0);
-  SEXPTYPE type0 = anstype;
-  const R_xlen_t len0 = xlength(args0);
-  bool hasFactor = isFactor(args0);
-  if (anstype != LGLSXP && anstype != INTSXP && anstype != REALSXP) {
-    error("Argument %d is of type %s. Only integer/logical and double types are supported. "
-          "A data.frame (of the previous types) is also supported as a single input. ",
-          1, type2char(anstype));
-  }
-  for (int i = 1; i < n; ++i) {
-    SEXPTYPE type = UTYPEOF(PTR_ETL(args, i));
-    R_xlen_t len1 = xlength(PTR_ETL(args, i));
-    if (type != LGLSXP && type != INTSXP && type != REALSXP) {
-      error("Argument %d is of type %s. Only integer/logical and double types are supported. " , i+1, type2char(type));
-    }
-    if (len1 != len0) {
-      error("Argument %d is of length %zu but argument %d is of length %zu. "
-      "If you wish to 'recycle' your argument, please use rep() to make this intent "
-      "clear to the readers of your code.", i+1, len1, 1, len0);
-    }
-    if (type > anstype) {
-      anstype = type;
-    }
-    hasFactor = hasFactor || isFactor(PTR_ETL(args, i));
-  }
-  if (hasFactor) {
-    error("Function 'fpmax' is not meaningful for factors.");
-  }
-  int nprotect=1;
-  const bool init_convert = (anstype != type0);
-  SEXP ans = init_convert ? PROTECT(allocVector(anstype, len0)) : PROTECT(duplicate(args0));
-  if (init_convert) {
-    copyMostAttrib(args0, ans);
-  }
-  const bool narm = asLogical(na);
-  switch(anstype) {
-  case LGLSXP:
-  case INTSXP: {
-    int *restrict pans = (anstype == LGLSXP) ? LOGICAL(ans) : INTEGER(ans);
-    if (init_convert) {
-      const int *restrict p0 = (type0 == LGLSXP) ? LOGICAL(args0) : INTEGER(args0);
-      for (ssize_t j = 0; j < len0; ++j) {
-        pans[j] = p0[j];
-      }
-    }
-    if(narm) {
-      int *restrict found = (int*)R_alloc(len0, sizeof(int));
-      for (ssize_t j = 0; j < len0; ++j) {
-        found[j] = pans[j] == NA_INTEGER ? 0 : 1;
-      }
-      for (int i = 1; i < n; ++i) {
-        const SEXP argi = PTR_ETL(args, i);
-        const int *restrict pa = (UTYPEOF(argi) == LGLSXP) ? LOGICAL(argi) : INTEGER(argi);
-        for (ssize_t j = 0; j < len0; ++j) {
-          if (pa[j] != NA_INTEGER) {
-            if (!found[j]) {
-              pans[j] = pa[j];
-              found[j] = 1;
-            } else if (pa[j] > pans[j]) {
-              pans[j] = pa[j];
-            }
-          }
-        }
-      }
-      for (ssize_t j = 0; j < len0; ++j) {
-        if (!found[j]) {
-          pans[j] = NA_INTEGER; // All values were NA
-        }
-      }
-    } else {
-      for (int i = 1; i < n; ++i) {
-        const SEXP argi = PTR_ETL(args, i);
-        const int *restrict pa = (UTYPEOF(argi) == LGLSXP) ? LOGICAL(argi) : INTEGER(argi);
-        for (ssize_t j = 0; j < len0; ++j) {
-          if (pans[j] == NA_INTEGER || pa[j] == NA_INTEGER) {
-            pans[j] = NA_INTEGER;
-          } else if (pa[j] > pans[j]) {
-            pans[j] = pa[j];
-          }
-        }
-      }
-    }
-  } break;
-  case REALSXP: {
-    double *restrict pans = REAL(ans);
-    if (init_convert) {
-      const int *restrict p0 = (type0 == LGLSXP) ? LOGICAL(args0) : INTEGER(args0);
-      for (ssize_t j = 0; j < len0; ++j) {
-        pans[j] = p0[j] == NA_INTEGER ? NA_REAL : (double)p0[j];
-      }
-    }
-    if(narm) {
-      int *restrict found = (int*)R_alloc(len0, sizeof(int));
-      for (ssize_t j = 0; j < len0; ++j) {
-        found[j] = ISNAN(pans[j]) ? 0 : 1;
-      }
-      for (int i = 1; i < n; ++i) {
-        const SEXP argi = PTR_ETL(args, i);
-        if (UTYPEOF(argi) == REALSXP) {
-          const double *restrict pa = REAL(argi);
-          for (ssize_t j = 0; j < len0; ++j) {
-            if (!ISNAN(pa[j])) {
-              if (!found[j]) {
-                pans[j] = pa[j];
-                found[j] = 1;
-              } else if (pa[j] > pans[j]) {
-                pans[j] = pa[j];
-              }
-            }
-          }
-        } else {
-          const int *restrict pa = (UTYPEOF(argi) == LGLSXP) ? LOGICAL(argi) : INTEGER(argi);
-          for (ssize_t j = 0; j < len0; ++j) {
-            if (pa[j] != NA_INTEGER) {
-              const double v = (double)pa[j];
-              if (!found[j]) {
-                pans[j] = v;
-                found[j] = 1;
-              } else if (v > pans[j]) {
-                pans[j] = v;
-              }
-            }
-          }
-        }
-      }
-      for (ssize_t j = 0; j < len0; ++j) {
-        if (!found[j]) {
-          pans[j] = NA_REAL; // All values were NA
-        }
-      }
-    } else {
-      for (int i = 1; i < n; ++i) {
-        const SEXP argi = PTR_ETL(args, i);
-        if (UTYPEOF(argi) == REALSXP) {
-          const double *restrict pa = REAL(argi);
-          for (ssize_t j = 0; j < len0; ++j) {
-            if (ISNAN(pans[j]) || ISNAN(pa[j])) {
-              pans[j] = NA_REAL;
-            } else if (pa[j] > pans[j]) {
-              pans[j] = pa[j];
-            }
-          }
-        } else {
-          const int *restrict pa = (UTYPEOF(argi) == LGLSXP) ? LOGICAL(argi) : INTEGER(argi);
-          for (ssize_t j = 0; j < len0; ++j) {
-            if (ISNAN(pans[j]) || pa[j] == NA_INTEGER) {
-              pans[j] = NA_REAL;
-            } else if ((double)pa[j] > pans[j]) {
-              pans[j] = (double)pa[j];
-            }
-          }
-        }
-      }
-    }
-  } break;
-  }
-  UNPROTECT(nprotect);
-  return ans;
-}
+KIT_FPMINMAX_FN(fpmaxR, >, "fpmax")
+KIT_FPMINMAX_FN(fpminR, <, "fpmin")
 
 SEXP prangeR(SEXP na, SEXP args) {
   if (!IS_BOOL(na)) {
@@ -1493,8 +1334,16 @@ SEXP prangeR(SEXP na, SEXP args) {
       }
     }
     for (ssize_t j = 0; j < len0; ++j) {
-      if (!found[j]) {
-        pans[j] = NA_REAL;
+      if (found[j] == 0) {
+        int nanmiss = 0;
+        for (int i = 0; i < n && !nanmiss; ++i) {
+          const SEXP argi = PTR_ETL(args, i);
+          if (UTYPEOF(argi) == REALSXP) {
+            const double av = REAL(argi)[j];
+            nanmiss = ISNAN(av) && !R_IsNA(av);
+          }
+        }
+        pans[j] = nanmiss ? R_NaN : NA_REAL;
       } else {
         pans[j] = pmax[j] - pans[j];
       }
@@ -1509,8 +1358,7 @@ SEXP prangeR(SEXP na, SEXP args) {
         const double *restrict pa = REAL(argi);
         for (ssize_t j = 0; j < len0; ++j) {
           if (ISNAN(pans[j]) || ISNAN(pa[j])) {
-            pans[j] = NA_REAL;
-            pmax[j] = NA_REAL;
+            pans[j] = pmax[j] = ((ISNAN(pans[j]) && !R_IsNA(pans[j])) || (ISNAN(pa[j]) && !R_IsNA(pa[j]))) ? R_NaN : NA_REAL;
           } else {
             if (pa[j] < pans[j]) {
               pans[j] = pa[j];
@@ -1524,8 +1372,7 @@ SEXP prangeR(SEXP na, SEXP args) {
         const int *restrict pa = (UTYPEOF(argi) == LGLSXP) ? LOGICAL(argi) : INTEGER(argi);
         for (ssize_t j = 0; j < len0; ++j) {
           if (ISNAN(pans[j]) || pa[j] == NA_INTEGER) {
-            pans[j] = NA_REAL;
-            pmax[j] = NA_REAL;
+            pans[j] = pmax[j] = (ISNAN(pans[j]) && !R_IsNA(pans[j])) ? R_NaN : NA_REAL;
           } else {
             const double v = (double)pa[j];
             if (v < pans[j]) {
@@ -1540,7 +1387,7 @@ SEXP prangeR(SEXP na, SEXP args) {
     }
     for (ssize_t j = 0; j < len0; ++j) {
       if (ISNAN(pans[j]) || ISNAN(pmax[j])) {
-        pans[j] = NA_REAL;
+        pans[j] = ((ISNAN(pans[j]) && !R_IsNA(pans[j])) || (ISNAN(pmax[j]) && !R_IsNA(pmax[j]))) ? R_NaN : NA_REAL;
       } else {
         pans[j] = pmax[j] - pans[j];
       }

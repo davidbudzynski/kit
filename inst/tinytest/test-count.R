@@ -110,7 +110,7 @@ f2 = factor(c("a","a","c","a"), c("a","b","c","d"))
   expect_identical(pcount(as.logical(x), value = TRUE), sapply(1:4, function(i) count(as.logical(x[i]), TRUE)), info="pcount-0014.005")
 
 
-  expect_error(pcount(as.logical(x), value = NULL), pattern = "argument is of length zero", fixed = TRUE, info="pcount-0014.006")
+  expect_error(pcount(as.logical(x), value = NULL), pattern = "Argument 'value' must be non-NULL and length 1.", fixed = TRUE, info="pcount-0014.006")
 
 
   expect_identical(pcount(x, value = NA_real_), c(0L,0L,1L,0L), info="pcount-0014.007")
@@ -233,3 +233,20 @@ f1 = factor(c("a","b","c",NA), c("a","b","c",NA))
 
   expect_identical(panyNA(x), c(FALSE, FALSE, TRUE, FALSE), info="panyNA-0027.005")
 
+
+# --- audit: countOccur factor/logical code-counting path ---
+expect_identical(
+  countOccur(factor(c("b", "a", "b", NA, "a"), levels = c("a", "b", "c"))),
+  data.frame(Variable = factor(c("b", "a", NA), levels = c("a", "b", "c")),
+             Count = c(2L, 2L, 1L)),
+  info = "audit-countOccur-factor-001")
+expect_identical(
+  countOccur(c(TRUE, FALSE, TRUE, NA, FALSE)),
+  data.frame(Variable = c(TRUE, FALSE, NA), Count = c(2L, 2L, 1L)),
+  info = "audit-countOccur-logical-001")
+expect_identical(
+  countOccur(logical(0)),
+  data.frame(Variable = logical(0), Count = integer(0)),
+  info = "audit-countOccur-logical-empty-001")
+expect_identical(nrow(countOccur(factor(character(0), levels = "a"))), 0L,
+                 info = "audit-countOccur-factor-empty-001")
